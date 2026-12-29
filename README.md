@@ -61,3 +61,13 @@ Tests: `python tests/test_heor_model.py`
 - Implemented one-way and probabilistic sensitivity analyses (tornado chart,
   Monte Carlo PSA, CEAC) to identify value drivers; found response rate and
   responder utility dominate avoided acute-care cost offsets.
+
+## Testing
+
+21 tests in five layers (`python -m pytest tests/ -q`, CI on every push):
+structural invariants (transition/cohort sums, absorbing states), pinned
+golden values so refactors can't silently move the ICER, economic logic
+(dominance, threshold price, monotonicity, discounting), sensitivity/PSA
+checks (tornado bracketing, seeded reproducibility, CEAC monotonicity), and
+a randomized parameter sweep asserting invariants across the plausible
+parameter space.
