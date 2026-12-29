@@ -1,73 +1,76 @@
-# Is a CGRP preventive worth it? A migraine cost-effectiveness model
+# Migraine cost-effectiveness model
 
-An interactive HEOR (health economics & outcomes research) model comparing a
-CGRP-targeted migraine preventive against a standard oral preventive, built
-by **Aanya Chakraborty** (UC Berkeley — Data Science, Neuroscience, Public
-Health).
+I'm a sophomore at UC Berkeley (data science, neuroscience, and public
+health), and I built this to get a feel for how HEOR models actually work.
+It compares a CGRP migraine preventive against a standard oral preventive
+and asks a pretty simple question: at a given price, is the extra health
+benefit worth the extra cost?
 
-**Base-case result:** ICER ≈ **$155,000/QALY** — not cost-effective at a
-$100,000/QALY threshold at a $7,200/year price. The threshold price is
-≈ **$4,900/year**. In probabilistic sensitivity analysis, the therapy is
-cost-effective at $100,000/QALY in ~15% of simulations.
+Short answer with the default settings: not quite. The ICER comes out
+around **$155k per QALY**, which is above the usual $100k/QALY threshold.
+The drug would need to cost about **$4.9k a year** (instead of the $7,200
+I set as the default) to hit that threshold. When I ran the probabilistic
+sensitivity analysis, it was cost-effective at $100k/QALY in only about
+15% of simulations.
 
-## What it does
+## How it works
 
-- **Cohort Markov model** (monthly cycles, 4 states: Responder,
-  Non-responder, Discontinued, Dead), half-cycle correction, 3% discounting
-  of costs and QALYs (US reference case).
-- **Outputs:** incremental cost, incremental QALYs, ICER, net monetary
-  benefit, **threshold price** (price at which the ICER hits the WTP
-  threshold, solved by bisection), and **budget impact** per 1,000 patients.
-- **One-way sensitivity analysis** with a tornado chart.
-- **Probabilistic sensitivity analysis** (Monte Carlo; beta distributions for
-  probabilities/utilities, gamma for costs) with a cost-effectiveness plane
-  and a **CEAC** (cost-effectiveness acceptability curve).
-- Every parameter is a slider in the UI — no hard-coded answers.
+It's a cohort Markov model with monthly cycles and four states: Responder,
+Non-responder, Discontinued, and Dead. Everyone starts as either a
+responder or a non-responder depending on the arm's response rate, and
+each month some people stop treatment, some responders lose response, and
+a small number die from background mortality. Costs and QALYs are
+discounted at 3% a year, with a half-cycle correction.
 
-## Key finding
+The app lets you move sliders for price, response rates, utilities, time
+horizon, and the willingness-to-pay threshold, and it recomputes
+everything live. Besides the ICER, it shows net monetary benefit, the
+threshold price (solved by bisection, basically: what price makes this
+cost-effective?), and budget impact per 1,000 patients.
 
-Response rate and responder utility drive the ICER more than anything else;
-avoided acute-care costs barely move it. The value story in migraine is
-quality of life, not cost offsets — which matches the published HEOR
-literature on CGRP inhibitors.
+There are two sensitivity tabs. The tornado chart moves one parameter at a
+time to see which ones matter. The PSA samples a bunch of parameters at
+once (beta distributions for probabilities and utilities, gamma for costs)
+and plots the results on a cost-effectiveness plane plus a CEAC.
 
-## Run it
+The thing that surprised me a little: response rate and responder utility
+move the ICER way more than avoided acute-care costs do. So the argument
+for these drugs is mostly about quality of life, not about saving money on
+ER visits. From what I've read, that's also what the published CGRP
+analyses tend to find, so at least the model isn't doing anything weird.
+
+## Running it
 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Core model only (no UI): `python heor_model.py`
-Tests: `python tests/test_heor_model.py`
+If you just want the numbers without the UI, `python heor_model.py` prints
+the base case. Tests are in `tests/` and run with
+`python -m pytest tests/ -q`.
 
-## Methods & limitations
+## Limitations
 
-- US payer perspective; no productivity/absenteeism costs. A societal
-  perspective would favor treatment.
-- Response assessed at entry; no late response and no treatment switching
-  after discontinuation. A 3-month stopping rule would improve the ICER.
-- Parameters are **illustrative**, calibrated to ranges in published migraine
-  HEOR analyses (e.g. ICER's CGRP reports), not estimates for any specific
-  branded product. Next step: replace defaults with sourced trial/label
-  values and add a stopping rule + switching.
+A few things to keep in mind before taking any of this too seriously:
 
-## Resume bullets
+- The parameters are illustrative. I picked values in the range reported
+  in published migraine HEOR work (ICER's CGRP reports, mostly), but they
+  aren't estimates for any specific drug. Swapping in real trial or label
+  numbers is the obvious next step.
+- It's a US payer perspective, so no productivity or missed-work costs.
+  Migraine hits people on workdays a lot, so a societal perspective would
+  probably look better for treatment.
+- Response is decided at the start. Nobody responds late, and once someone
+  discontinues they just get acute treatment, no switching to something
+  else. A stopping rule at month 3 (take non-responders off the drug)
+  would improve the ICER and is something I want to add.
 
-- Built an interactive cost-effectiveness (Markov) model in Python/Streamlit
-  comparing a CGRP migraine preventive vs. standard care; computed ICER
-  (~$155k/QALY), threshold price (~$4.9k/yr at $100k/QALY), and budget
-  impact per 1,000 patients.
-- Implemented one-way and probabilistic sensitivity analyses (tornado chart,
-  Monte Carlo PSA, CEAC) to identify value drivers; found response rate and
-  responder utility dominate avoided acute-care cost offsets.
+## Tests
 
-## Testing
-
-21 tests in five layers (`python -m pytest tests/ -q`, CI on every push):
-structural invariants (transition/cohort sums, absorbing states), pinned
-golden values so refactors can't silently move the ICER, economic logic
-(dominance, threshold price, monotonicity, discounting), sensitivity/PSA
-checks (tornado bracketing, seeded reproducibility, CEAC monotonicity), and
-a randomized parameter sweep asserting invariants across the plausible
-parameter space.
+There are 21 tests, and CI runs them on every push. They check that the
+transition rows and cohort shares sum to 1, that Dead is really absorbing,
+and that the base-case numbers haven't drifted (I pinned them so a refactor
+can't quietly change the ICER). The rest cover dominance cases, threshold
+price, discounting, the tornado and PSA behaving sensibly, and a random
+parameter sweep to make sure nothing breaks across plausible inputs.

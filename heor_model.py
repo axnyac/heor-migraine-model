@@ -1,29 +1,27 @@
 """
-HEOR cost-effectiveness model: CGRP-targeted preventive vs. standard oral
-preventive for episodic migraine.
+Cost-effectiveness model for migraine prevention: a CGRP-targeted drug
+vs. a standard oral preventive.
 
-Model type
-----------
-Cohort Markov model, monthly cycles, 4 health states:
+It's a cohort Markov model with monthly cycles and four states:
 
-    Responder       >=50% reduction in monthly migraine days (MMD), on therapy
-    Non-responder   <50% reduction, still on therapy
-    Discontinued    off preventive therapy (acute treatment only)
-    Dead            absorbing (background mortality)
+    Responder       at least 50% fewer monthly migraine days, on treatment
+    Non-responder   less than that, but still on treatment
+    Discontinued    stopped the preventive, acute meds only
+    Dead            background mortality; once you're here you stay here
 
-Patients enter split between Responder / Non-responder according to each
-arm's response probability. Each month, patients on therapy may discontinue,
-responders may lose response, and everyone faces a small background
-mortality risk. Costs and QALYs are discounted at 3%/year (US reference
-case convention) with half-cycle correction.
+People start out as responders or non-responders based on each arm's
+response rate. Every month, some people on treatment discontinue, some
+responders lose their response, and everyone has a small chance of dying
+from unrelated causes. Costs and QALYs get discounted at 3% a year (the
+usual US convention) and I use a half-cycle correction.
 
-All default parameters are ILLUSTRATIVE, chosen to be in the range reported
-in the published migraine HEOR literature (e.g. ICER's CGRP inhibitor
-reports) so the model behaves realistically. They are not estimates for any
-specific branded product. Every parameter is exposed so a reviewer can
-replace it with a sourced value -- that is the point of the exercise.
+One important caveat: the default numbers are illustrative. I picked
+values in the range that published migraine HEOR papers report (ICER's
+CGRP reports especially) so the model behaves sensibly, but they aren't
+estimates for any actual branded drug. Everything is a parameter, so it's
+easy to swap in sourced values. That was kind of the point of building it.
 
-Author: Aanya Chakraborty (UC Berkeley) -- portfolio project.
+Aanya Chakraborty, UC Berkeley.
 """
 
 from __future__ import annotations
@@ -38,7 +36,7 @@ STATES = ["Responder", "Non-responder", "Discontinued", "Dead"]
 
 @dataclass(frozen=True)
 class ArmParams:
-    """Parameters for one treatment arm."""
+    """The inputs that differ between the two treatment arms."""
 
     name: str
     annual_drug_cost: float        # acquisition cost while on therapy
@@ -49,7 +47,7 @@ class ArmParams:
 
 @dataclass(frozen=True)
 class ModelParams:
-    """Shared (arm-independent) parameters."""
+    """Inputs that are the same for both arms."""
 
     horizon_years: float = 5.0
     discount_rate_annual: float = 0.03
@@ -57,21 +55,23 @@ class ModelParams:
     utility_responder: float = 0.86
     utility_nonresponder: float = 0.71
     utility_discontinued: float = 0.69
-    # Monthly non-drug healthcare cost by state (acute meds, ED/urgent care,
-    # outpatient visits). Responders use less acute care -> cost offset.
+    # Monthly non-drug healthcare cost by state: acute meds, ER/urgent care,
+    # clinic visits. Responders need less of this, which is where the cost
+    # offset from treatment comes from (spoiler: it's small).
     monthly_care_cost_responder: float = 70.0
     monthly_care_cost_nonresponder: float = 190.0
     monthly_care_cost_discontinued: float = 210.0
-    # Adverse-event burden while on therapy (utility decrement + monthly cost)
+    # Side effects while on treatment: a small utility hit plus a monthly cost
     ae_utility_decrement: float = 0.005
     ae_monthly_cost: float = 15.0
-    # Background mortality, per month (~0.1%/yr, young/middle-aged cohort)
+    # Background mortality per month, roughly 0.1% a year. Migraine patients
+    # skew young, so this is deliberately low.
     monthly_mortality: float = 0.00008
-    # Willingness-to-pay threshold for net monetary benefit
+    # How much a QALY is worth, for net monetary benefit
     wtp_threshold: float = 100_000.0
 
 
-# Default arms: illustrative CGRP-like therapy vs. generic oral preventive.
+# The two arms. Again, illustrative numbers, not a specific product.
 TREATMENT = ArmParams(
     name="CGRP-targeted preventive",
     annual_drug_cost=7_200.0,
@@ -90,13 +90,16 @@ DEFAULTS = ModelParams()
 
 
 def transition_matrix(arm: ArmParams, p: ModelParams) -> np.ndarray:
-    """Monthly transition matrix, rows = from-state, cols = to-state."""
+    """Monthly transition probabilities. Rows are where you start the month,
+    columns are where you end it, in STATES order."""
     d = arm.monthly_discontinuation
     lor = arm.monthly_loss_of_response
     m = p.monthly_mortality
-    # Responder: stay / lose response / discontinue / die
-    # Non-responder: stay / discontinue / die (no late response in base case)
-    # Discontinued: stay / die. Dead: absorbing.
+    # Responders can lose response, discontinue, or die. Non-responders can
+    # discontinue or die, but they never become responders later (that's a
+    # simplification, real patients sometimes respond late). Once someone
+    # discontinues they stay discontinued, and Dead is absorbing, meaning
+    # that row is all zeros except a 1 on the diagonal.
     return np.array(
         [
             [1 - lor - d - m, lor, d, m],
@@ -108,7 +111,8 @@ def transition_matrix(arm: ArmParams, p: ModelParams) -> np.ndarray:
 
 
 def run_arm(arm: ArmParams, p: ModelParams = DEFAULTS) -> dict:
-    """Run one arm; return discounted totals and the cohort trace."""
+    """Run one arm through the model. Returns discounted total cost and
+    QALYs, plus a month-by-month trace of where the cohort is."""
     cycles = int(round(p.horizon_years * 12))
     P = transition_matrix(arm, p)
     cohort = np.array([arm.response_prob, 1 - arm.response_prob, 0.0, 0.0])
@@ -130,8 +134,14 @@ def run_arm(arm: ArmParams, p: ModelParams = DEFAULTS) -> dict:
     trace, total_cost, total_qaly, undisc_cost = [], 0.0, 0.0, 0.0
     for t in range(cycles):
         nxt = cohort @ P
-        # Half-cycle correction: average occupancy over the cycle.
+        # Half-cycle correction. People don't all transition on the first day
+        # of the month, so instead of charging a full month of costs based on
+        # where people start (or end), I average the start and end of the
+        # cycle. Without this the model slightly overcounts time on treatment.
         occupancy = 0.5 * (cohort + nxt)
+        # Discounting: a dollar (or a QALY) next year counts for a bit less
+        # than one today. The t + 0.5 puts each cycle's costs at mid-month,
+        # which matches the half-cycle averaging above.
         discount = (1 + p.discount_rate_annual) ** (-(t + 0.5) / 12.0)
 
         cycle_cost = float(
@@ -165,16 +175,19 @@ def compare(
     comparator: ArmParams = COMPARATOR,
     p: ModelParams = DEFAULTS,
 ) -> dict:
-    """Incremental analysis: ICER, net monetary benefit, dominance check."""
+    """Compare the two arms: extra cost, extra QALYs, the ICER, and a plain
+    English verdict. Dominance gets checked first because if treatment is
+    cheaper and better (or pricier and worse), the ICER ratio is meaningless
+    and I return NaN for it."""
     t, c = run_arm(treatment, p), run_arm(comparator, p)
     d_cost = t["total_cost"] - c["total_cost"]
     d_qaly = t["total_qaly"] - c["total_qaly"]
     if d_qaly > 0 and d_cost < 0:
-        verdict, icer = "Dominant (cheaper and more effective)", float("nan")
+        verdict, icer = "Cheaper and more effective, easy call", float("nan")
     elif d_qaly < 0 and d_cost > 0:
-        verdict, icer = "Dominated (costlier and less effective)", float("nan")
+        verdict, icer = "More expensive and less effective", float("nan")
     elif abs(d_qaly) < 1e-9:
-        verdict, icer = "No QALY difference", float("inf")
+        verdict, icer = "Basically no difference in QALYs", float("inf")
     else:
         icer = d_cost / d_qaly
         verdict = (
@@ -190,7 +203,8 @@ def compare(
         "icer": icer,
         "net_monetary_benefit": p.wtp_threshold * d_qaly - d_cost,
         "verdict": verdict,
-        # Budget impact of treating 1,000 patients, undiscounted
+        # What treating 1,000 patients does to the budget. Undiscounted on
+        # purpose, since budget impact is about actual cash out the door.
         "budget_impact_per_1000": 1000 * (t["undiscounted_cost"] - c["undiscounted_cost"]),
     }
 
@@ -201,10 +215,11 @@ def one_way_sensitivity(
     p: ModelParams = DEFAULTS,
     swing: float = 0.20,
 ) -> pd.DataFrame:
-    """Tornado data: ICER when each parameter moves +/- `swing` (relative).
-
-    Probabilities/utilities are clipped to [0, 1]. Sorted by ICER range so
-    the biggest driver sits on top of the tornado chart.
+    """Data for the tornado chart: move each parameter up and down by
+    `swing` (20% by default), one at a time, and record the ICER each way.
+    Sorted so the parameter that moves the ICER most ends up on top.
+    Probabilities and utilities get clipped to [0, 1] so a swing can't
+    produce something impossible like a 110% response rate.
     """
     specs = [
         ("Treatment drug cost", "arm_t", "annual_drug_cost"),
@@ -222,9 +237,9 @@ def one_way_sensitivity(
         value = getattr(base, field)
         icers = []
         for factor in (1 - swing, 1 + swing):
-            # Utilities move +/-0.05 absolute (a relative swing would push
-            # responder utility below non-responder utility, which is not a
-            # meaningful scenario); everything else moves relatively.
+            # Utilities move by a flat 0.05 instead of 20%. A relative swing
+            # on responder utility (0.86) would drag it below non-responder
+            # utility, which doesn't make sense as a scenario.
             if field.startswith("utility"):
                 varied = value + (0.05 if factor > 1 else -0.05)
             else:
@@ -245,6 +260,9 @@ def one_way_sensitivity(
     return pd.DataFrame(rows).sort_values("range", ascending=False).reset_index(drop=True)
 
 
+# numpy's beta takes shape parameters, not a mean and sd, so this converts.
+# Beta is the standard choice for probabilities and utilities because it
+# lives on [0, 1], so sampled values can never be impossible.
 def _beta(rng, mean, sd, size):
     var = sd**2
     alpha = mean * (mean * (1 - mean) / var - 1)
@@ -259,10 +277,15 @@ def probabilistic_sensitivity(
     n_sims: int = 500,
     seed: int = 42,
 ) -> pd.DataFrame:
-    """Monte Carlo PSA: sample parameters, return incremental cost/QALY pairs.
+    """Probabilistic sensitivity analysis. Instead of trusting the default
+    numbers, sample the uncertain ones from distributions, rerun the model,
+    and repeat a few hundred times. Each row of the result is one simulated
+    world: how much extra it cost and how many extra QALYs it bought.
 
-    Distributions (standard HEOR practice): beta for probabilities and
-    utilities, gamma for costs (CV = 0.25).
+    Costs get a gamma distribution (shape 16, so a coefficient of variation
+    of 0.25) because costs can't go negative and tend to be right-skewed.
+    Probabilities and utilities get beta distributions, see _beta above.
+    The seed is fixed so the results are reproducible.
     """
     rng = np.random.default_rng(seed)
     rows = []
@@ -307,17 +330,23 @@ def threshold_price(
     p: ModelParams = DEFAULTS,
     wtp: float | None = None,
 ) -> float:
-    """Annual drug price at which the ICER exactly hits the WTP threshold.
+    """The annual price where the ICER exactly equals the willingness-to-pay
+    threshold. This is the number I actually care about, since it answers
+    "okay, so what should this cost?"
 
-    Solved by bisection -- the classic HEOR/market-access question:
-    "what price makes this cost-effective?"
+    Solved by bisection: try the midpoint price, check whether the ICER is
+    above or below the threshold, throw away half the range, repeat. The
+    ICER rises smoothly with price, so this converges fast. 60 iterations
+    is way more than enough, it just makes the answer exact to the cent.
     """
     wtp = p.wtp_threshold if wtp is None else wtp
     lo, hi = 0.0, 200_000.0
     for _ in range(60):
         mid = (lo + hi) / 2
         icer = compare(replace(treatment, annual_drug_cost=mid), comparator, p)["icer"]
-        if icer != icer or icer > wtp:  # NaN (dominated) counts as too expensive
+        # NaN means dominated (pricier and worse), which definitely counts
+        # as too expensive, so treat it the same as ICER above threshold.
+        if icer != icer or icer > wtp:
             hi = mid
         else:
             lo = mid
@@ -325,7 +354,10 @@ def threshold_price(
 
 
 def ceac(psa: pd.DataFrame, thresholds=None) -> pd.DataFrame:
-    """Cost-effectiveness acceptability curve from PSA draws."""
+    """Cost-effectiveness acceptability curve. For each possible
+    willingness-to-pay threshold, what share of the PSA simulations came
+    out cost-effective? The curve only goes up as the threshold rises,
+    since a higher threshold is easier to clear."""
     if thresholds is None:
         thresholds = np.arange(0, 200_001, 10_000)
     return pd.DataFrame(
@@ -344,9 +376,9 @@ if __name__ == "__main__":
     for arm in (r["comparator"], r["treatment"]):
         print(f"{arm['arm']:<28} cost ${arm['total_cost']:>10,.0f}   "
               f"QALYs {arm['total_qaly']:.3f}")
-    print(f"\nIncremental cost  ${r['incremental_cost']:,.0f}")
-    print(f"Incremental QALY  {r['incremental_qaly']:.3f}")
-    print(f"ICER              ${r['icer']:,.0f} / QALY")
+    print(f"\nExtra cost        ${r['incremental_cost']:,.0f}")
+    print(f"Extra QALYs       {r['incremental_qaly']:.3f}")
+    print(f"ICER              ${r['icer']:,.0f} per QALY")
     print(f"Verdict           {r['verdict']}")
     print(f"Budget impact     ${r['budget_impact_per_1000']:,.0f} per 1,000 patients "
-          f"over {DEFAULTS.horizon_years:.0f} years (undiscounted)")
+          f"over {DEFAULTS.horizon_years:.0f} years (not discounted)")
