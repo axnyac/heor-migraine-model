@@ -53,13 +53,20 @@ with st.sidebar:
                        DEFAULTS.utility_responder, 0.01)
     util_nr = st.slider("Utility if not responding", 0.40, 0.95,
                         DEFAULTS.utility_nonresponder, 0.01)
+    st.header("Stopping rule")
+    stopping_on = st.checkbox(
+        "Take non-responders off treatment", value=False,
+        help="After the assessment month, anyone who still hasn't "
+             "responded stops the preventive. Applies to both arms.")
+    stopping_month = st.slider("Assess response after (months)", 1, 6, 3)
 
 treatment = replace(TREATMENT, annual_drug_cost=float(drug_cost),
                     response_prob=resp_t, monthly_discontinuation=disc_t)
 comparator = replace(COMPARATOR, response_prob=resp_c)
 params = replace(DEFAULTS, horizon_years=float(horizon),
                  wtp_threshold=float(wtp), utility_responder=util_r,
-                 utility_nonresponder=util_nr)
+                 utility_nonresponder=util_nr,
+                 stopping_rule_month=stopping_month if stopping_on else 0)
 result = compare(treatment, comparator, params)
 
 # Tabs: headline results, sensitivity analyses, and the fine print.
@@ -93,6 +100,34 @@ with tab_model:
                         result["treatment"]["total_qaly"]],
     }
     st.dataframe(summary, hide_index=True)
+
+    # Stopping-rule impact, shown either way so the toggle's effect is
+    # visible without flipping it back and forth. Everything else is held
+    # at the current slider values; only the rule changes.
+    st.subheader("What a stopping rule does")
+    st.caption(
+        f"If non-responders come off treatment after month "
+        f"{stopping_month} (both arms), the model stops paying for people "
+        f"who aren't benefiting. Extra QALYs barely move, extra cost "
+        f"drops a lot, so the ICER improves. The checkbox in the sidebar "
+        f"applies the rule to the headline numbers above."
+    )
+    scenarios = []
+    for label, month in [("No stopping rule (base case)", 0),
+                         (f"Stop non-responders after month {stopping_month}",
+                          stopping_month)]:
+        scenario_params = replace(params, stopping_rule_month=month)
+        r = compare(treatment, comparator, scenario_params)
+        scenarios.append({
+            "Scenario": label,
+            "Extra cost": round(r["incremental_cost"]),
+            "Extra QALYs": round(r["incremental_qaly"], 3),
+            "ICER ($/QALY)": round(r["icer"]) if r["icer"] == r["icer"] else None,
+            "Threshold price ($/yr)": round(
+                threshold_price(treatment, comparator, scenario_params)),
+            "Budget impact per 1,000": round(r["budget_impact_per_1000"]),
+        })
+    st.dataframe(scenarios, hide_index=True)
 
     trace = result["treatment"]["trace"]
     fig = px.area(trace, x="month", y=STATES,
@@ -157,8 +192,11 @@ with tab_methods:
 
 ### Assumptions worth knowing about
 1. Response is decided at the start. Nobody responds late, which isn't
-   quite real. Adding a stopping rule at month 3, where non-responders come
-   off the drug, would improve the ICER.
+   quite real, and it matters for the stopping rule: if some month-3
+   non-responders would have responded by month 6, stopping them loses
+   real benefit the model never counts. The rule is also a one-time check.
+   Someone who responds at the assessment and loses response later stays
+   on treatment, where a real continuation policy might stop them too.
 2. Once someone discontinues, they only get acute treatment. No switching
    to a different preventive, even though in real life people switch.
 3. No missed-work or productivity costs. Migraine knocks out a lot of

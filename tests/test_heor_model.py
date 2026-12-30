@@ -159,6 +159,56 @@ def test_budget_impact_sign_and_scale():
     assert abs(r["budget_impact_per_1000"] - 1000 * per_patient) < 1.0
 
 
+# ---------------------------------------------------------- 3b. stopping rule
+def test_stopping_rule_moves_nonresponders_off_treatment():
+    trace = run_arm(TREATMENT, replace(DEFAULTS, stopping_rule_month=3))["trace"]
+    # Month 3 is the last trial month: non-responders are still on drug.
+    assert trace.iloc[2]["Non-responder"] > 0.4
+    # By month 4 they have all moved to Discontinued, and nobody vanishes.
+    assert trace.iloc[3]["Non-responder"] == 0.0
+    assert trace.iloc[3]["Discontinued"] > 0.5
+    assert np.abs(trace[STATES].sum(axis=1) - 1).max() < 1e-9
+    # One-time check only: responders who lose response later reappear as
+    # non-responders and stay on treatment.
+    assert trace.iloc[4]["Non-responder"] > 0.0
+
+
+def test_stopping_rule_improves_icer_at_small_qaly_cost():
+    base = compare()
+    ruled = compare(p=replace(DEFAULTS, stopping_rule_month=3))
+    # Pinned Dec 2026, same spirit as the base-case golden values.
+    assert abs(ruled["icer"] - 74_385) < 750
+    assert ruled["icer"] < base["icer"]
+    # The gain is almost all cost: extra QALYs dip slightly (non-responders
+    # lose a small utility edge over discontinued patients) but stay close.
+    assert ruled["incremental_cost"] < base["incremental_cost"]
+    assert 0 < ruled["incremental_qaly"] < base["incremental_qaly"]
+    assert base["incremental_qaly"] - ruled["incremental_qaly"] < 0.01
+    # So the drug can cost more and still clear $100k/QALY.
+    assert threshold_price(p=replace(DEFAULTS, stopping_rule_month=3)) \
+        > threshold_price()
+
+
+def test_stopping_rule_off_or_beyond_horizon_matches_base():
+    base_icer = compare()["icer"]
+    assert compare(p=replace(DEFAULTS, stopping_rule_month=0))["icer"] == base_icer
+    assert compare(p=replace(DEFAULTS, stopping_rule_month=99))["icer"] == base_icer
+    try:
+        run_arm(TREATMENT, replace(DEFAULTS, stopping_rule_month=-1))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative stopping_rule_month should raise")
+
+
+def test_later_assessment_helps_less():
+    # The longer non-responders stay on an expensive drug, the less the
+    # rule saves, so the ICER climbs with the assessment month.
+    icers = [compare(p=replace(DEFAULTS, stopping_rule_month=m))["icer"]
+             for m in (1, 3, 6, 12)]
+    assert icers == sorted(icers)
+
+
 # --------------------------------------------------------- 4. sensitivity / PSA
 def test_tornado_sorted_finite_and_brackets_base():
     tornado = one_way_sensitivity()
@@ -220,6 +270,7 @@ def test_randomized_parameter_sweep_invariants():
             utility_responder=float(rng.uniform(0.75, 0.98)),
             utility_nonresponder=float(rng.uniform(0.5, 0.85)),
             horizon_years=float(rng.choice([1, 3, 5, 10])),
+            stopping_rule_month=int(rng.choice([0, 3, 6])),
         )
         result = run_arm(arm, params)
         trace = result["trace"]

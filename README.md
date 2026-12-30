@@ -13,6 +13,20 @@ I set as the default) to hit that threshold. When I ran the probabilistic
 sensitivity analysis, it was cost-effective at $100k/QALY in only about
 15% of simulations.
 
+Then I added a stopping rule, and the answer flips. A lot of payers
+basically say: try the drug for a few months, and we'll keep paying only
+if it's working. So with a rule that takes non-responders off treatment
+after month 3 (both arms, to keep it fair), the ICER drops to about
+**$74k per QALY**, under the threshold, and the threshold price rises to
+about **$9.3k a year**. The PSA flips too: cost-effective in about 73% of
+simulations instead of 15%. Almost all of that is cost, not health.
+Extra QALYs barely move (0.112 without the rule, 0.111 with it), because
+in this model non-responders get almost no benefit from staying on the
+drug. We're mostly just not paying $7,200 a year for people it isn't
+helping. There's a toggle and an assessment-month slider in the app, and
+the Results tab shows both scenarios side by side. The base case stays
+rule-free so the numbers above don't move.
+
 ## How it works
 
 It's a cohort Markov model with monthly cycles and four states: Responder,
@@ -63,14 +77,22 @@ A few things to keep in mind before taking any of this too seriously:
   probably look better for treatment.
 - Response is decided at the start. Nobody responds late, and once someone
   discontinues they just get acute treatment, no switching to something
-  else. A stopping rule at month 3 (take non-responders off the drug)
-  would improve the ICER and is something I want to add.
+  else. That first part flatters the stopping rule: if some month-3
+  non-responders would have responded by month 6, stopping them loses real
+  benefit the model never counts. The rule is also a one-time check, so
+  someone who responds at month 3 and loses response later stays on the
+  drug, where a real continuation policy might stop them too. And the size
+  of the ICER improvement depends on non-responders getting almost no
+  benefit while on treatment. If they get partial benefit, the rule looks
+  worse than it does here.
 
 ## Tests
 
-There are 21 tests, and CI runs them on every push. They check that the
+There are 25 tests, and CI runs them on every push. They check that the
 transition rows and cohort shares sum to 1, that Dead is really absorbing,
 and that the base-case numbers haven't drifted (I pinned them so a refactor
 can't quietly change the ICER). The rest cover dominance cases, threshold
-price, discounting, the tornado and PSA behaving sensibly, and a random
+price, discounting, the stopping rule (non-responders actually leave at the
+assessment month, the ICER improvement is pinned, later assessment helps
+less), the tornado and PSA behaving sensibly, and a random
 parameter sweep to make sure nothing breaks across plausible inputs.

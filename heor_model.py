@@ -69,6 +69,15 @@ class ModelParams:
     monthly_mortality: float = 0.00008
     # How much a QALY is worth, for net monetary benefit
     wtp_threshold: float = 100_000.0
+    # Stopping rule: 0 means off (the base case). If set to, say, 3, then
+    # after 3 months on treatment everyone who still hasn't responded is
+    # taken off the preventive and moves to Discontinued. This is how a lot
+    # of payers actually handle these drugs -- you get a trial period, and
+    # coverage continues only if it's working. It applies to both arms, so
+    # the comparison stays like-for-like instead of only helping the
+    # expensive drug. It's a one-time check, not ongoing: someone who
+    # responds at month 3 and loses response later stays on treatment.
+    stopping_rule_month: int = 0
 
 
 # The two arms. Again, illustrative numbers, not a specific product.
@@ -113,6 +122,8 @@ def transition_matrix(arm: ArmParams, p: ModelParams) -> np.ndarray:
 def run_arm(arm: ArmParams, p: ModelParams = DEFAULTS) -> dict:
     """Run one arm through the model. Returns discounted total cost and
     QALYs, plus a month-by-month trace of where the cohort is."""
+    if p.stopping_rule_month < 0:
+        raise ValueError("stopping_rule_month must be 0 (off) or positive")
     cycles = int(round(p.horizon_years * 12))
     P = transition_matrix(arm, p)
     cohort = np.array([arm.response_prob, 1 - arm.response_prob, 0.0, 0.0])
@@ -160,6 +171,12 @@ def run_arm(arm: ArmParams, p: ModelParams = DEFAULTS) -> dict:
              "cycle_cost": cycle_cost, "cycle_qaly": cycle_qaly}
         )
         cohort = nxt
+        # Stopping rule check, at the end of the assessment month: anyone
+        # still a non-responder comes off the drug before the next cycle,
+        # so they pay for the full trial period but not beyond it.
+        if p.stopping_rule_month and t + 1 == p.stopping_rule_month:
+            cohort[2] += cohort[1]
+            cohort[1] = 0.0
 
     return {
         "arm": arm.name,
